@@ -46519,6 +46519,10 @@ class QueryFieldFilterConstraint extends QueryConstraint {
     return n2;
   }
 }
+function where(e2, t2, n2) {
+  const r2 = t2, s = X("where", e2);
+  return QueryFieldFilterConstraint._create(s, r2, n2);
+}
 class QueryCompositeFilterConstraint extends AppliableConstraint {
   /**
    * @internal
@@ -47030,6 +47034,11 @@ function toPlan(id2, data) {
     createdAt: typeof data.createdAt === "number" ? data.createdAt : 0
   };
 }
+function expirationForPlanDate(date) {
+  const expiration = /* @__PURE__ */ new Date(`${date}T00:00:00.000Z`);
+  expiration.setUTCFullYear(expiration.getUTCFullYear() + 1);
+  return Timestamp.fromDate(expiration);
+}
 function toAuthError(cause) {
   const code = typeof cause === "object" && cause !== null && "code" in cause ? String(cause.code) : "";
   switch (code) {
@@ -47160,7 +47169,7 @@ function createFirebaseBackend() {
     async signOut() {
       await signOut(auth);
     },
-    subscribePlans(onPlans) {
+    subscribePlans(onPlans, range) {
       let unsubscribeSnapshot = null;
       const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
         unsubscribeSnapshot?.();
@@ -47171,7 +47180,12 @@ function createFirebaseBackend() {
           onPlans([]);
           return;
         }
-        const plansQuery = query(collection(db, PLANS_COLLECTION), orderBy("date"));
+        const plansQuery = query(
+          collection(db, PLANS_COLLECTION),
+          where("date", ">=", range.startDate),
+          where("date", "<=", range.endDate),
+          orderBy("date")
+        );
         unsubscribeSnapshot = onSnapshot(
           plansQuery,
           (snapshot) => handleSnapshot(snapshot, onPlans),
@@ -47217,7 +47231,7 @@ function createFirebaseBackend() {
             createdAt
           };
           const { id: _id, ...data } = plan;
-          batch.set(reference, data);
+          batch.set(reference, { ...data, expiresAt: expirationForPlanDate(plan.date) });
           created.push(plan);
         }
         await withWriteTimeout(batch.commit());
@@ -47226,14 +47240,26 @@ function createFirebaseBackend() {
     },
     async updatePlan(plan) {
       const { id: id2, ...data } = plan;
-      await track(() => withWriteTimeout(setDoc(doc(db, PLANS_COLLECTION, id2), data)));
+      await track(
+        () => withWriteTimeout(
+          setDoc(doc(db, PLANS_COLLECTION, id2), {
+            ...data,
+            expiresAt: expirationForPlanDate(plan.date)
+          })
+        )
+      );
     },
     async deletePlan(id2) {
       await track(() => deleteDoc(doc(db, PLANS_COLLECTION, id2)));
     },
     async restorePlan(plan) {
       const { id: id2, ...data } = plan;
-      await track(() => setDoc(doc(db, PLANS_COLLECTION, id2), data));
+      await track(
+        () => setDoc(doc(db, PLANS_COLLECTION, id2), {
+          ...data,
+          expiresAt: expirationForPlanDate(plan.date)
+        })
+      );
     }
   };
 }
@@ -47245,6 +47271,11 @@ class AuthError extends Error {
 }
 const backend = createFirebaseBackend();
 const PlannerContext = reactExports.createContext(null);
+function initialPlanRange() {
+  const today = fromKey(todayKey());
+  const cells = monthGrid(today.getFullYear(), today.getMonth());
+  return { startDate: toKey(cells[0]), endDate: toKey(cells[cells.length - 1]) };
+}
 function PlannerProvider({ children }) {
   const [ready, setReady] = reactExports.useState(false);
   const [members, setMembers] = reactExports.useState([]);
@@ -47253,6 +47284,7 @@ function PlannerProvider({ children }) {
   const [connection, setConnection] = reactExports.useState("online");
   const [plans, setPlans] = reactExports.useState([]);
   const [plansLoaded, setPlansLoaded] = reactExports.useState(false);
+  const [planRange, setPlanRange] = reactExports.useState(() => initialPlanRange());
   const plansRef = reactExports.useRef([]);
   const membersRef = reactExports.useRef([]);
   plansRef.current = plans;
@@ -47281,12 +47313,14 @@ function PlannerProvider({ children }) {
   }, []);
   reactExports.useEffect(() => backend.subscribeConnection(setConnection), []);
   reactExports.useEffect(() => {
+    setPlans([]);
+    setPlansLoaded(false);
     const unsubscribe = backend.subscribePlans((next) => {
       setPlans(next);
       setPlansLoaded(true);
-    });
+    }, planRange);
     return unsubscribe;
-  }, []);
+  }, [planRange]);
   reactExports.useEffect(() => {
     return;
   }, [ready, plansLoaded, members]);
@@ -47332,7 +47366,8 @@ function PlannerProvider({ children }) {
       createPlans,
       updatePlan,
       deletePlan,
-      restorePlan
+      restorePlan,
+      setPlanRange
     }),
     [
       ready,
@@ -47347,7 +47382,8 @@ function PlannerProvider({ children }) {
       createPlans,
       updatePlan,
       deletePlan,
-      restorePlan
+      restorePlan,
+      setPlanRange
     ]
   );
   return /* @__PURE__ */ jsxRuntimeExports.jsx(PlannerContext.Provider, { value, children });
@@ -47624,7 +47660,7 @@ function useMediaQuery(query2) {
   }, [query2]);
   return matches;
 }
-function MonthCalendar({ plansByDate, members, onSelectDate }) {
+function MonthCalendar({ plansByDate, members, onSelectDate, onMonthChange }) {
   const today = todayKey();
   const [cursor, setCursor] = reactExports.useState(() => {
     const date = fromKey(today);
@@ -47636,10 +47672,23 @@ function MonthCalendar({ plansByDate, members, onSelectDate }) {
   const cells = reactExports.useMemo(() => monthGrid(cursor.year, cursor.month), [cursor.year, cursor.month]);
   const memberById = reactExports.useMemo(() => new Map(members.map((member) => [member.id, member])), [members]);
   const shiftMonth = (delta) => {
-    setCursor((current) => {
-      const date = new Date(current.year, current.month + delta, 1);
-      return { year: date.getFullYear(), month: date.getMonth() };
+    const date = new Date(cursor.year, cursor.month + delta, 1);
+    const next = { year: date.getFullYear(), month: date.getMonth() };
+    const nextCells = monthGrid(next.year, next.month);
+    onMonthChange?.({
+      startDate: toKey(nextCells[0]),
+      endDate: toKey(nextCells[nextCells.length - 1])
     });
+    setCursor(next);
+  };
+  const goToToday = () => {
+    const date = fromKey(today);
+    const nextCells = monthGrid(date.getFullYear(), date.getMonth());
+    onMonthChange?.({
+      startDate: toKey(nextCells[0]),
+      endDate: toKey(nextCells[nextCells.length - 1])
+    });
+    setCursor({ year: date.getFullYear(), month: date.getMonth() });
   };
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "cal", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "cal__head", children: [
@@ -47664,10 +47713,7 @@ function MonthCalendar({ plansByDate, members, onSelectDate }) {
           {
             type: "button",
             className: "btn btn--ghost btn--sm",
-            onClick: () => {
-              const date = fromKey(today);
-              setCursor({ year: date.getFullYear(), month: date.getMonth() });
-            },
+            onClick: goToToday,
             children: "今日"
           }
         ),
@@ -47816,17 +47862,20 @@ function writeCache(data) {
   } catch {
   }
 }
-function locate() {
-  const saved = localStorage.getItem("planner-weather-location");
-  if (saved) {
-    try {
-      const location2 = JSON.parse(saved);
-      if (Number.isFinite(location2.latitude) && Number.isFinite(location2.longitude)) {
-        return Promise.resolve({ ...location2, label: location2.label || "現在地周辺" });
-      }
-    } catch {
-    }
+function readLocation() {
+  try {
+    const saved = localStorage.getItem("planner-weather-location");
+    if (!saved) return null;
+    const location2 = JSON.parse(saved);
+    if (!Number.isFinite(location2.latitude) || !Number.isFinite(location2.longitude)) return null;
+    return { ...location2, label: location2.label || "現在地周辺" };
+  } catch {
+    return null;
   }
+}
+function requestWeatherLocation() {
+  const saved = readLocation();
+  if (saved) return Promise.resolve(saved);
   if (!navigator.geolocation) return Promise.resolve(FALLBACK_LOCATION);
   return new Promise((resolve) => {
     navigator.geolocation.getCurrentPosition(
@@ -47850,7 +47899,7 @@ function locate() {
 async function loadWeather() {
   const cached = readCache();
   if (cached) return cached;
-  const location2 = await locate();
+  const location2 = await requestWeatherLocation();
   const params = new URLSearchParams({
     latitude: location2.latitude.toFixed(4),
     longitude: location2.longitude.toFixed(4),
@@ -47935,12 +47984,12 @@ function weatherSymbol(code) {
   if (code <= 86) return "❄";
   return "ϟ";
 }
-function WeatherPanel({ day, onClose }) {
+function WeatherPanel({ day, onClose, request }) {
   const [data, setData] = reactExports.useState(null);
   const [error, setError] = reactExports.useState(null);
   reactExports.useEffect(() => {
     let active = true;
-    void loadWeather().then((next) => {
+    void request.then((next) => {
       if (active) setData(next);
     }).catch(() => {
       if (active) setError("天気予報を取得できませんでした。通信状態を確認してください。");
@@ -47948,7 +47997,7 @@ function WeatherPanel({ day, onClose }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [request]);
   const hours = reactExports.useMemo(() => data ? weatherHoursFor(data, day) : [], [data, day]);
   const maxRain = Math.max(1, ...hours.map((hour) => Math.max(hour.precipitation, hour.snowfall)));
   const dayLabel = day === "today" ? "今日" : "明日";
@@ -47970,7 +48019,7 @@ function WeatherPanel({ day, onClose }) {
     error ? /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "weather__error", children: error }) : null,
     !data && !error ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "weather__loading", children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "spinner" }),
-      " 予報を取得しています…"
+      " 現在地を確認して予報を取得しています…"
     ] }) : null,
     data && hours.length === 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "weather__error", children: "この時間帯の予報はありません。" }) : null,
     hours.length > 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "weather__scroll", tabIndex: 0, children: /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "weather__rail", children: hours.map((hour) => {
@@ -47999,10 +48048,19 @@ function WeatherPanel({ day, onClose }) {
   ] });
 }
 function DashboardScreen() {
-  const { plans, members, membersById, session, signOut: signOut2, deletePlan, restorePlan } = usePlanner();
+  const { plans, members, membersById, session, signOut: signOut2, deletePlan, restorePlan, setPlanRange } = usePlanner();
   const { push } = useToast();
   const navigate = useNavigate();
   const [weatherDay, setWeatherDay] = reactExports.useState(null);
+  const [weatherRequest, setWeatherRequest] = reactExports.useState(null);
+  const openWeather = (day) => {
+    if (weatherDay === day) {
+      setWeatherDay(null);
+      return;
+    }
+    setWeatherDay(day);
+    setWeatherRequest(loadWeather());
+  };
   const today = todayKey();
   const tomorrow = addDaysKey(today, 1);
   const todayPlans = plansOn(plans, today);
@@ -48029,7 +48087,7 @@ function DashboardScreen() {
           {
             type: "button",
             className: `weather-toggle${weatherDay === "today" ? " is-active" : ""}`,
-            onClick: () => setWeatherDay((current) => current === "today" ? null : "today"),
+            onClick: () => openWeather("today"),
             children: "☼ 天気"
           }
         ),
@@ -48040,7 +48098,7 @@ function DashboardScreen() {
           "件"
         ] })
       ] }),
-      weatherDay === "today" ? /* @__PURE__ */ jsxRuntimeExports.jsx(WeatherPanel, { day: "today", onClose: () => setWeatherDay(null) }) : null,
+      weatherDay === "today" && weatherRequest ? /* @__PURE__ */ jsxRuntimeExports.jsx(WeatherPanel, { day: "today", request: weatherRequest, onClose: () => setWeatherDay(null) }) : null,
       todayPlans.length > 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "plan-list", children: todayPlans.map((plan, index2) => /* @__PURE__ */ jsxRuntimeExports.jsx(
         PlanCard,
         {
@@ -48063,7 +48121,7 @@ function DashboardScreen() {
           {
             type: "button",
             className: `weather-toggle${weatherDay === "tomorrow" ? " is-active" : ""}`,
-            onClick: () => setWeatherDay((current) => current === "tomorrow" ? null : "tomorrow"),
+            onClick: () => openWeather("tomorrow"),
             children: "☼ 天気"
           }
         ),
@@ -48074,7 +48132,7 @@ function DashboardScreen() {
           "件"
         ] })
       ] }),
-      weatherDay === "tomorrow" ? /* @__PURE__ */ jsxRuntimeExports.jsx(WeatherPanel, { day: "tomorrow", onClose: () => setWeatherDay(null) }) : null,
+      weatherDay === "tomorrow" && weatherRequest ? /* @__PURE__ */ jsxRuntimeExports.jsx(WeatherPanel, { day: "tomorrow", request: weatherRequest, onClose: () => setWeatherDay(null) }) : null,
       tomorrowPlans.length > 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "plan-list", children: tomorrowPlans.map((plan, index2) => /* @__PURE__ */ jsxRuntimeExports.jsx(
         PlanCard,
         {
@@ -48098,7 +48156,8 @@ function DashboardScreen() {
         {
           plansByDate,
           members,
-          onSelectDate: (key) => navigate(`/day/${key}`)
+          onSelectDate: (key) => navigate(`/day/${key}`),
+          onMonthChange: setPlanRange
         }
       )
     ] }),
