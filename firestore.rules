@@ -58,6 +58,18 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // FCMの端末登録情報。トークンはCloud Functionsだけが読み取り、
+    // 各ユーザーは自分の端末情報だけを登録・更新・削除できます。
+    match /notificationDevices/{deviceId} {
+      allow read: if false;
+      allow create, update: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.userName is string
+        && request.resource.data.token is string
+        && request.resource.data.token.size() > 0;
+      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
     // それ以外はすべて拒否
     match /{document=**} {
       allow read, write: if false;
