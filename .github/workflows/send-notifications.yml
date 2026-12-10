@@ -30,3 +30,4 @@ jobs:
         run: node send-notifications.mjs
 
 # schedule re-register
+# enable scheduled execution
