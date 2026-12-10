@@ -47311,9 +47311,12 @@ function createFirebaseBackend() {
         );
         unsubscribeSnapshot = onSnapshot(
           plansQuery,
+          { includeMetadataChanges: true },
           (snapshot) => handleSnapshot(snapshot, onPlans),
           (error) => {
             console.error("[planner] Firestore の購読に失敗しました", error);
+            fromCache = false;
+            emitConnection();
             reportError$1(
               "予定を読み込めませんでした。Firestore のセキュリティルールとネットワークを確認してください。"
             );
