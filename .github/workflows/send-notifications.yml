@@ -28,3 +28,5 @@ jobs:
           PLANNER_APP_URL: https://012700012016db8t-lab.github.io/planner/
           PLANNER_NOTIFICATION_LOOKBACK_MINUTES: 30
         run: node send-notifications.mjs
+
+# schedule re-register
