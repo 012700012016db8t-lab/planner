@@ -1,9 +1,20 @@
 name: Send Planner notifications
 
 on:
+  # GitHub Actions may delay schedules at the top of the hour.
+  # Start at minute 2, then run every 5 minutes.
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '2-59/5 * * * *'
   workflow_dispatch:
+  # Run once when this workflow or sender is committed, making configuration
+  # errors visible immediately in the Actions history.
+  push:
+    paths:
+      - '.github/workflows/send-notifications.yml'
+      - 'send-notifications.mjs'
+
+permissions:
+  contents: read
 
 concurrency:
   group: planner-notifications
@@ -28,6 +39,3 @@ jobs:
           PLANNER_APP_URL: https://012700012016db8t-lab.github.io/planner/
           PLANNER_NOTIFICATION_LOOKBACK_MINUTES: 30
         run: node send-notifications.mjs
-
-# schedule re-register
-# enable scheduled execution
