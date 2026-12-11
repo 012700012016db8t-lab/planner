@@ -1,13 +1,7 @@
 name: Send Planner notifications
 
 on:
-  # GitHub Actions may delay schedules at the top of the hour.
-  # Start at minute 2, then run every 5 minutes.
-  schedule:
-    - cron: '2-59/5 * * * *'
   workflow_dispatch:
-  # Run once when this workflow or sender is committed, making configuration
-  # errors visible immediately in the Actions history.
   push:
     paths:
       - '.github/workflows/send-notifications.yml'
